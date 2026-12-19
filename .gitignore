@@ -11,3 +11,5 @@ alembic.ini
 *.egg-info/
 node_modules/
 /uploads
+.venv/
+.pytest_cache/

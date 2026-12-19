@@ -1,3 +1,4 @@
+from uuid import UUID
 from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
@@ -8,7 +9,7 @@ router = APIRouter()
 @router.get("/coachable-moments")
 def get_cochable_moments(db: Session = Depends(get_db)):
     # Returns all the coachable moments from the transcript segments.
-    try: 
+    try:
       coachable_moments = db.query(TranscriptSegment).filter(TranscriptSegment.is_coachable == True).all()
       if not coachable_moments:
           raise HTTPException(status_code=404, detail="No coachable moments found.")
@@ -22,10 +23,12 @@ def get_cochable_moments(db: Session = Depends(get_db)):
       "sentiment": segment.sentiment,
       "is_coachable": segment.is_coachable
       } for segment in coachable_moments]
-      
+
       return {"response": result}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error retrieving coachable moments: {e}")
+        raise HTTPException(status_code=500, detail="Request failed.") from e
 
 # Additional endpoint for dashbaord integration
 @router.get("/calls")
@@ -42,11 +45,13 @@ def get_calls(db: Session = Depends(get_db)):
             "created_at": call.created_at.isoformat()
         } for call in calls]
         return {"response": result}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error retrieving calls: {e}")
+        raise HTTPException(status_code=500, detail="Request failed.") from e
 
 @router.get("/transcript-segments")
-def get_transcript_segments(call_id: str = Query(..., description="call id to get transcript segments"), db: Session = Depends(get_db)):
+def get_transcript_segments(call_id: UUID = Query(..., description="call id to get transcript segments"), db: Session = Depends(get_db)):
     # Returns all transcript segments for a given call_id.
     try:
         segments = db.query(TranscriptSegment).filter(TranscriptSegment.call_id == call_id).all()
@@ -62,5 +67,7 @@ def get_transcript_segments(call_id: str = Query(..., description="call id to ge
             "is_coachable": segment.is_coachable
         } for segment in segments]
         return {"response": result}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error retrieving transcript segments: {e}")
+        raise HTTPException(status_code=500, detail="Request failed.") from e

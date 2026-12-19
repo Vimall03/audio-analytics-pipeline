@@ -45,7 +45,7 @@ async def transcribe_audio(
             "status": "processing",
             "message": "Audio upload successful. Transcription is running in the background."
         }
-    except HTTPException as e:
-        raise e
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Internal server error: {e}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Upload failed.") from exc

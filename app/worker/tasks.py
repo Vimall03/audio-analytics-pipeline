@@ -1,4 +1,5 @@
-import os
+from uuid import UUID
+
 from app.core.celery_app import celery
 from app.services.stt_service import STTService
 from app.services.coach_service import CoachService
@@ -6,104 +7,56 @@ from app.db.session import SessionLocal
 from app.db.models import Call, TranscriptSegment
 from app.core.logger import logger
 
-@celery.task(bind=True, name="process_audio_task", max_retries=3) # Set to 0 for DX, Will be adjusted for production.
-def process_audio(self, file_path, call_id):
 
+@celery.task(bind=True, name="process_audio_task", max_retries=3)
+def process_audio(self, file_path, call_id):
+    key = UUID(str(call_id))
     db = SessionLocal()
     try:
-        call_record = db.query(Call).filter(Call.id == call_id).first()
-        
-        logger.info(f"Starting transcription for Call {call_id} at {file_path}")
-
-
-        # For testing: use a hardcoded Deepgram-like response instead of calling the API
+        call = db.get(Call, key)
+        if call is None:
+            return {"status": "missing", "segments_processed": 0}
+        if call.status == "completed":
+            return {"status": "already_completed", "segments_processed": 0}
+        # Release the read transaction before provider calls and inference.
+        db.rollback()
         response = STTService().transcribe_audio(file_path)
-
-        """
-          Used the below code for testing the rest of the pipeline without making actual API calls to Deepgram
-        """
-        # from types import SimpleNamespace
-        # response = SimpleNamespace(
-        #     results=SimpleNamespace(
-        #         channels=[
-        #             SimpleNamespace(
-        #                 alternatives=[
-        #                     SimpleNamespace(
-        #                         transcript='The stale smell of old beer lingers. It takes heat to bring out the odor. A cold dip restores health and zest. A salt pickle tastes fine with ham. Tacos al pastor are my favorite. A zestful food is the hot cross bun.',
-        #                         confidence=0.9992107,
-        #                         words=[],
-        #                         paragraphs=None,
-        #                         summaries=None,
-        #                         topics=None
-        #                     )
-        #                 ],
-        #                 detected_language=None
-        #             )
-        #         ],
-        #         utterances=[
-        #             SimpleNamespace(transcript='The stale smell of old beer lingers.', speaker=0, start=1.12, end=3.62),
-        #             SimpleNamespace(transcript='It takes heat to bring out the odor.', speaker=0, start=4.32, end=6.42),
-        #             SimpleNamespace(transcript='A cold dip restores health and zest.', speaker=0, start=6.88, end=9.46),
-        #             SimpleNamespace(transcript='A salt pickle tastes fine with ham. Tacos al pastor are my favorite.', speaker=0, start=9.92, end=14.55),
-        #             SimpleNamespace(transcript='A zestful food is the hot cross bun.', speaker=0, start=15.01, end=17.67)
-        #         ]
-        #     )
-        # )
-
         results = response.results
-        channels = results.channels
-        if not channels:
-            raise ValueError("No channels in Deepgram response")
-
-        alternatives = channels[0].alternatives
-        if not alternatives:
-            raise ValueError("No alternatives in Deepgram response")
-
-        utterances = results.utterances or []
-        if not utterances:
+        if not results.channels or not results.channels[0].alternatives:
+            raise ValueError("No transcription alternatives")
+        if not results.utterances:
             raise ValueError("No utterances returned from Deepgram")
 
-        print(utterances)
-
-        segments_to_add = []
-
-        for utt in utterances:
-            text = utt.transcript
+        coach = CoachService()
+        segments = []
+        for utt in results.utterances:
             speaker = f"Speaker {utt.speaker}"
-            start = utt.start
-            end = utt.end
+            sentiment = coach.analyze_sentiment(utt.transcript)
+            segments.append(TranscriptSegment(
+                call_id=key, speaker_tag=speaker, text=utt.transcript,
+                start_time=utt.start, end_time=utt.end, sentiment=sentiment,
+                is_coachable=coach.is_coachable(utt.transcript, sentiment, speaker),
+            ))
 
-            
-            sentiment = CoachService().analyze_sentiment(text)
-            is_coachable = CoachService().is_coachable(text, sentiment, speaker)
-
-            segments_to_add.append(
-                TranscriptSegment(
-                    call_id=call_id,
-                    speaker_tag=speaker,
-                    text=text,
-                    start_time=start,
-                    end_time=end,
-                    sentiment=sentiment,
-                    is_coachable=is_coachable
-                )
-            )
-
-        # Bulk Insert for Efficiency
-        db.add_all(segments_to_add)
-
-        # Update in the status  db
-        call_record.status = "completed"
+        # Concurrent deliveries may both transcribe. Only one may commit segments.
+        changed = db.query(Call).filter(
+            Call.id == key, Call.status != "completed"
+        ).update({Call.status: "completed"}, synchronize_session=False)
+        if not changed:
+            db.rollback()
+            return {"status": "superseded", "segments_processed": 0}
+        db.add_all(segments)
         db.commit()
-
-        return {"status": "success", "segments_processed": len(segments_to_add)}
-
+        return {"status": "success", "segments_processed": len(segments)}
     except Exception as exc:
         db.rollback()
-        logger.info(f"Error processing call {call_id}: {exc}")
-        # Retry logic for transient errors (CELERY LEVEL)
+        logger.warning("Transcription failed for call %s (%s)", call_id, type(exc).__name__)
+        if self.request.retries >= self.max_retries:
+            db.query(Call).filter(Call.id == key, Call.status == "processing").update(
+                {Call.status: "failed"}, synchronize_session=False
+            )
+            db.commit()
+            raise
         raise self.retry(exc=exc, countdown=30)
     finally:
         db.close()
-        # if os.path.exists(file_path):
-        #     os.remove(file_path)

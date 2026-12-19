@@ -1,27 +1,32 @@
 name: CI
-
-on:
-  push:
-    branches: [ main, dev ]
-  pull_request:
-    branches: [ main, dev ]
-
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
-  build-test:
+  tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install dependencies
+      - run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+          python -m pip install -r requirements-test.txt
+          python -m pip check
+      - run: python -m pytest -q
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check API and worker without provider credentials
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-      - name: Run tests
-        run: |
-          pytest || echo "No tests found"
-      - name: Build Docker image
-        run: |
-          docker build -t audio-analytics-pipeline .
+          cp .env.example .env
+          docker compose up --build -d
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/
+          curl -fsS http://127.0.0.1:8000/openapi.json >/dev/null
+          docker compose exec -T celery celery -A app.core.celery_app.celery inspect registered --timeout 8 | grep process_audio_task
+      - if: failure()
+        run: docker compose logs --tail 60

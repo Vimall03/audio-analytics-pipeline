@@ -1,16 +1,19 @@
-from transformers import pipeline
 from app.core.logger import logger
+
+
+def load_model():
+    from transformers import pipeline
+    return pipeline(
+        "sentiment-analysis",
+        model="cardiffnlp/twitter-roberta-base-sentiment-latest",
+        device=-1,
+    )
+
 
 class CoachService:
     def __init__(self):
-        # Using roberta model from hugging face for sentiment analysis which as output :
-        # 'negative', 'neutral', 'positive'
         try:
-            self.sentiment_model = pipeline(
-                "sentiment-analysis",
-                model="cardiffnlp/twitter-roberta-base-sentiment-latest",
-                device=-1
-            )
+            self.sentiment_model = load_model()
         except Exception as e:
             logger.error(f"Failed to load sentiment model: {e}")
             self.sentiment_model = None
